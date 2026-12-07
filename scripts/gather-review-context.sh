@@ -2,7 +2,7 @@
 #
 # Gathers the pull request context that the Claude review prompt reads. The "Gather review
 # context" step of .github/workflows/claude-pr-review.yml runs this file, which it checks out of
-# hotdata-dev/github-workflows alongside the prompt document.
+# hotdata-dev/github-workflows. The prompt itself is private, in hotdata-dev/automated-code-review.
 #
 # It is a file rather than a `run:` block because Actions parses a `run:` block as one template
 # expression and refuses any over 21,000 characters. This script is 20 KB. Inline it left roughly
@@ -118,25 +118,16 @@ ALL_INPUTS_OTHER_BYTES=2000
 # two data-tag blocks with their do-not-follow notices, plus the interpolated REPO,
 # PR number and cycle. Rounded up.
 PROMPT_WRAPPER_BYTES=600
-# The static prompt is appended to that same string and spends the same budget, so it
-# is measured rather than hard-coded: editing the prompt document must shrink what is
-# left for context, not silently overflow the limit. Measured escaped, like the rest.
-PROMPT_DOC="$(dirname "$0")/../docs/claude-pr-review-prompt.md"
-if [ -r "$PROMPT_DOC" ]; then
-  PROMPT_DOC_BYTES=$(escaped_bytes "$PROMPT_DOC")
-else
-  # A moved path or a narrowed sparse-checkout pattern. Assume large rather than
-  # assume nothing: an over-generous figure truncates context, a missing one puts the
-  # exec failure back.
-  PROMPT_DOC_BYTES=20000
-  echo "::warning::Could not measure ${PROMPT_DOC}; assuming ${PROMPT_DOC_BYTES} bytes when sizing the prompt budget."
-fi
+# The review instructions are not a term here. They used to be appended to the same
+# string and were measured out of it; they now reach the CLI as a file through
+# --append-system-prompt-file, so only their path is in the arguments, and claude_args
+# is inside ALL_INPUTS_OTHER_BYTES with the other inputs.
+#
 # 1 KB of slack. Deliberately small: every byte held back here is context the reviewer
 # does not get, and the terms above are measured rather than estimated. A pull request
 # that assembles under the limit today is not newly truncated -- only the ones that
 # already fail outright change behaviour.
-PROMPT_BUDGET=$((PROMPT_ARG_LIMIT - ALL_INPUTS_OTHER_BYTES - PROMPT_WRAPPER_BYTES \
-  - PROMPT_DOC_BYTES - 1024))
+PROMPT_BUDGET=$((PROMPT_ARG_LIMIT - ALL_INPUTS_OTHER_BYTES - PROMPT_WRAPPER_BYTES - 1024))
 # threads keeps a cap of its own so a comment dump cannot eat the budget the diff
 # needs: 400 inline comments rendered 1.1 MB on their own. It is also held to half the
 # budget, so a long review history can never starve the diff completely.
@@ -172,8 +163,8 @@ fi
 # incomplete and the rest has to be fetched before drawing conclusions from it -- so a
 # notice whose wording moves without the document moving with it is a notice the
 # reviewer no longer recognises, and a partial review comes back looking like a whole
-# one. Two of these had already drifted that way. tests/context-step-test.sh reads them
-# out of here and fails if the document stops quoting one.
+# one. Two of these had already drifted that way. tests/prompt-notices-test.sh reads them
+# out of here and fails if the document stops quoting one; both repos run it.
 NOTICE_CONTEXT='context truncated to fit the review prompt'
 NOTICE_THREADS='prior review comments truncated'
 NOTICE_LOG='log excerpt truncated'

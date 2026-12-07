@@ -300,6 +300,57 @@ else
   echo "ok   the smoke job grants exactly what the review job declares"
 fi
 
+# The review prompt is private, and every public consumer repo publishes its run logs. Actions
+# prints a step's `with:` inputs at the top of its log, and claude-code-action re-exposes its
+# inputs as PROMPT and ALL_INPUTS env vars on an inner step, which Actions prints too -- so a
+# prompt passed as an input was published in full on every review in every public repo
+# (hotdata-cli run 47180563519 carries it three times). Moving the file to a private repo hid
+# nothing while that was true. The prompt therefore has to reach the CLI as a file path, and no
+# step may lift its text into an output, an env var, or an input.
+#
+# The file sits under runner.temp rather than in the workspace: the action rewrites
+# workspace files named by --append-system-prompt-file from the base branch on untrusted pull
+# requests, and the reviewer's rg/Glob/Read search the workspace.
+review_step=$(awk '/^      - uses: anthropics\/claude-code-action/ { found = 1; print; next }
+                   found && /^      - / { exit }
+                   found { print }' "$WORKFLOW_FILE")
+prompt_flag=$(printf '%s\n' "$review_step" \
+  | grep -oE -- '--append-system-prompt-file .*' || true)
+if [ -z "$review_step" ]; then
+  echo "FAIL could not find the review step in $WORKFLOW_FILE; the prompt leak check proves nothing"
+  failures=$((failures + 1))
+elif grep -qE 'claude-pr-review-prompt\.md.*(GITHUB_OUTPUT|GITHUB_ENV)|steps\.prompt\.outputs' "$WORKFLOW_FILE" \
+  || grep -qE '^ *(PROMPT|content)<<' "$WORKFLOW_FILE"; then
+  echo "FAIL the review prompt's text is lifted into a step output or env var, which Actions"
+  echo "     prints in the review step's log -- public on every public consumer repo"
+  failures=$((failures + 1))
+elif [ -z "$prompt_flag" ]; then
+  echo "FAIL the review step does not load the prompt with --append-system-prompt-file, so the"
+  echo "     prompt is either missing or passed as an input that Actions logs"
+  failures=$((failures + 1))
+elif ! printf '%s\n' "$prompt_flag" | grep -qF "${OPEN} runner.temp ${CLOSE}/"; then
+  echo "FAIL the prompt file is not under runner.temp: $prompt_flag"
+  echo "     a workspace path is rewritten from the base branch on untrusted PRs and is in the"
+  echo "     reviewer's search path"
+  failures=$((failures + 1))
+else
+  echo "ok   the review prompt reaches the CLI as a file, never as a logged input"
+fi
+
+# The other half of keeping it private: the prompt lives in hotdata-dev/automated-code-review,
+# and a copy committed back here is public the moment it merges. Searched by name rather than
+# at its old path, so a copy dropped anywhere is caught; .automated-code-review is where
+# tests.yml checks the private copy out, and is never committed.
+committed_prompt=$(find . -name claude-pr-review-prompt.md -not -path './.git/*' \
+  -not -path './.automated-code-review/*')
+if [ -n "$committed_prompt" ]; then
+  echo "FAIL the review prompt is committed to this public repository: $committed_prompt"
+  echo "     it belongs in hotdata-dev/automated-code-review"
+  failures=$((failures + 1))
+else
+  echo "ok   the review prompt is not committed to this public repository"
+fi
+
 # Actions evaluates a `run:` block as a template, and the value it evaluates cannot exceed
 # 21,000 characters. Going over does not fail the step -- it fails the whole workflow at load
 # time, which is the same outage shape as the empty expression above: no jobs, the required

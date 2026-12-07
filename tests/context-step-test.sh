@@ -810,7 +810,7 @@ BIG_BODY=$(awk 'BEGIN { s = ""; for (i = 0; i < 3000; i++) s = s "release note l
 PR_BODY="$BIG_BODY" run_step > "$WORK/code.txt"
 expect "$(cat "$WORK/code.txt")" "0" "step exits 0 when the context exceeds the byte cap"
 # No byte count in this pattern: the cap is derived per run now -- from the argument limit
-# less the wrapper, the prompt document and the threads block -- so asserting a literal here
+# less the wrapper and the threads block -- so asserting a literal here
 # would pin a number that is no longer a constant, and pin it to whichever value happened to
 # ship. What has to hold is that the notice is present and names a figure.
 expect_context '\(context truncated to fit the review prompt' \
@@ -936,7 +936,7 @@ expect_context '^## PR conversation' \
 # measures around 40,600, near 67% of the allowance.
 #
 # The allowance is derived the way the script derives it, from the same declared constants,
-# so a prompt document that grows or a share that is widened moves this number here too
+# so a wrapper that grows or a share that is widened moves this number here too
 # rather than silently spending the margin.
 maxed_ctx=$(escaped_of "$CTX_FILE")
 maxed_threads=$(escaped_of "$THREADS_FILE_OUT")
@@ -944,7 +944,7 @@ maxed_threads=$(escaped_of "$THREADS_FILE_OUT")
 # down reads its constant the same way: a second copy of a budget term drifts from the first.
 maxed_wrapper=$(sed -n 's/^PROMPT_WRAPPER_BYTES=\([0-9]*\)$/\1/p' "$CONTEXT_SCRIPT")
 maxed_allowance=$((PROMPT_ARG_LIMIT - ALL_INPUTS_OTHER_BYTES - maxed_wrapper \
-  - $(escaped_of docs/claude-pr-review-prompt.md) - 1024 - maxed_threads))
+  - 1024 - maxed_threads))
 maxed_pct=$((maxed_ctx * 100 / maxed_allowance))
 if [ "$maxed_pct" -le 85 ]; then
   echo "ok   every block at its ceiling leaves headroom (${maxed_pct}% of the allowance used)"
@@ -1064,35 +1064,9 @@ WRAPPER_BYTES=$(
     | sed -E 's/\$\{\{[^}]*\}\}//g' \
     | wc -c | tr -d ' '
 )
-STATIC_PROMPT_BYTES=$(escaped_of docs/claude-pr-review-prompt.md)
-
-# The truncation notices are a contract between two files: the script emits them, and the
-# prompt document is what turns one into a re-fetch instead of a review of half a diff. Two
-# of the four had already drifted -- the byte-cap notices were reworded when the cap stopped
-# being a constant worth naming, and the document kept quoting the old text, so the one notice
-# that fires on the quote-dense diffs this budget exists to catch matched nothing the reviewer
-# was told to look for. Nothing failed, because nothing was checking. Extracted from the script
-# rather than listed here, for the same reason PROMPT_WRAPPER_BYTES is below: a third copy of
-# these strings would drift the same way the second did.
-notice_count=0
-while IFS= read -r notice; do
-  [ -n "$notice" ] || continue
-  notice_count=$((notice_count + 1))
-  if grep -qF -- "$notice" docs/claude-pr-review-prompt.md; then
-    echo "ok   the prompt document quotes the \"$notice\" notice"
-  else
-    echo "FAIL the script emits \"$notice\" but the prompt document does not quote it"
-    echo "     the reviewer is not told that notice means the block is incomplete"
-    failures=$((failures + 1))
-  fi
-done <<EOF
-$(sed -n "s/^NOTICE_[A-Z_]*='\(.*\)'$/\1/p" "$CONTEXT_SCRIPT")
-EOF
-if [ "$notice_count" -lt 4 ]; then
-  echo "FAIL found $notice_count NOTICE_* constants in $CONTEXT_SCRIPT, expected at least 4" >&2
-  echo "     the notices moved back to their call sites, so nothing ties them to the document" >&2
-  failures=$((failures + 1))
-fi
+# The review instructions are not in this string: they reach the CLI as a file through
+# --append-system-prompt-file, so they spend none of this limit. The truncation notices they
+# quote are checked by tests/prompt-notices-test.sh, which needs the private prompt.
 
 if [ "$WRAPPER_BYTES" -lt 100 ]; then
   echo "FAIL could not measure the prompt wrapper out of $WORKFLOW (got $WRAPPER_BYTES bytes)" >&2
@@ -1100,8 +1074,8 @@ if [ "$WRAPPER_BYTES" -lt 100 ]; then
   failures=$((failures + 1))
 fi
 
-# Of the three terms the budget subtracts, the wrapper is the only one the script states as a
-# constant rather than measuring, so it is the only one that can go stale. Compared against
+# Of the terms the budget subtracts, the wrapper is the one the script states as a
+# constant rather than measuring, so it is the one most likely to go stale. Compared against
 # the measurement here, and the constant is extracted from the script rather than repeated --
 # the way this suite already pulls its jq programs out of the shipped shell -- because two
 # copies of the number would be free to drift in exactly the direction that matters. Without
@@ -1127,16 +1101,15 @@ expect "$(cat "$WORK/code.txt")" "0" "step exits 0 with every input oversized at
 
 threads_bytes=$(escaped_of "$THREADS_FILE_OUT")
 ctx_bytes=$(escaped_of "$CTX_FILE")
-prompt_bytes=$((threads_bytes + ctx_bytes + WRAPPER_BYTES + STATIC_PROMPT_BYTES \
-  + ALL_INPUTS_OTHER_BYTES))
+prompt_bytes=$((threads_bytes + ctx_bytes + WRAPPER_BYTES + ALL_INPUTS_OTHER_BYTES))
 
 if [ "$prompt_bytes" -le "$PROMPT_ARG_LIMIT" ]; then
   echo "ok   assembled prompt fits MAX_ARG_STRLEN with every input oversized" \
     "($prompt_bytes <= $PROMPT_ARG_LIMIT)"
 else
   echo "FAIL assembled prompt exceeds MAX_ARG_STRLEN with every input oversized:"
-  printf '     threads %s + context %s + wrapper %s + prompt doc %s + other inputs %s = %s, limit %s\n' \
-    "$threads_bytes" "$ctx_bytes" "$WRAPPER_BYTES" "$STATIC_PROMPT_BYTES" \
+  printf '     threads %s + context %s + wrapper %s + other inputs %s = %s, limit %s\n' \
+    "$threads_bytes" "$ctx_bytes" "$WRAPPER_BYTES" \
     "$ALL_INPUTS_OTHER_BYTES" "$prompt_bytes" "$PROMPT_ARG_LIMIT"
   failures=$((failures + 1))
 fi
@@ -1188,7 +1161,7 @@ STUB_THREAD_COMMENTS=60 STUB_THREAD_TAGS=1 STUB_CONVO_COMMENTS=60 STUB_DIFF_LINE
 expect "$(cat "$WORK/code.txt")" "0" "step exits 0 when the context is dense with block tags"
 
 tagged_bytes=$(( $(escaped_of "$THREADS_FILE_OUT") + $(escaped_of "$CTX_FILE") \
-  + WRAPPER_BYTES + STATIC_PROMPT_BYTES + ALL_INPUTS_OTHER_BYTES ))
+  + WRAPPER_BYTES + ALL_INPUTS_OTHER_BYTES ))
 if [ "$tagged_bytes" -le "$PROMPT_ARG_LIMIT" ]; then
   echo "ok   assembled prompt fits MAX_ARG_STRLEN when block-tag substitution grows the text" \
     "($tagged_bytes <= $PROMPT_ARG_LIMIT)"
@@ -1207,7 +1180,7 @@ STUB_DIFF_STYLE=json STUB_DIFF_LINES=3000 STUB_SINCE_LINES=2500 STUB_THREAD_COMM
   STUB_CONVO_COMMENTS=60 run_step > "$WORK/code.txt"
 expect "$(cat "$WORK/code.txt")" "0" "step exits 0 on a quote-dense diff at every cap"
 json_bytes=$(( $(escaped_of "$THREADS_FILE_OUT") + $(escaped_of "$CTX_FILE") \
-  + WRAPPER_BYTES + STATIC_PROMPT_BYTES + ALL_INPUTS_OTHER_BYTES ))
+  + WRAPPER_BYTES + ALL_INPUTS_OTHER_BYTES ))
 if [ "$json_bytes" -le "$PROMPT_ARG_LIMIT" ]; then
   echo "ok   assembled prompt fits MAX_ARG_STRLEN on a quote-dense diff" \
     "($json_bytes <= $PROMPT_ARG_LIMIT)"
