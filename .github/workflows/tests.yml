@@ -55,11 +55,44 @@ jobs:
       - name: Context step end to end
         run: tests/context-step-test.sh
 
-      # Guards the comment style harness's corpus rather than the review workflow: the
-      # recorded totals in docs/comment-style-harness.md are only comparable while the
-      # committed corpus keeps the shape they were measured against.
-      - name: Comment style corpus
-        run: tests/comment-style-corpus-test.sh
+  # The context script's truncation notices against the prompt that has to quote them. The
+  # prompt is private, so this job reads it with the App token the review uses; the
+  # automated-code-review repo runs the same test from its side. Fork pull requests get no
+  # secrets, so they skip this the way the review itself skips them.
+  prompt-notices:
+    name: Prompt quotes every context notice
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 1
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3.2.0
+        with:
+          client-id: Iv23liKBX2RYMoZIYuKa
+          private-key: ${{ secrets.HOTDATA_AUTOMATION_PRIVATE_KEY }}
+          owner: hotdata-dev
+          repositories: automated-code-review
+          permission-contents: read
+
+      - uses: actions/checkout@v6.0.2
+        with:
+          repository: hotdata-dev/automated-code-review
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+          path: .automated-code-review
+          persist-credentials: false
+          sparse-checkout: |
+            claude-pr-review-prompt.md
+          sparse-checkout-cone-mode: false
+
+      - name: Prompt quotes every context notice
+        run: tests/prompt-notices-test.sh .automated-code-review/claude-pr-review-prompt.md
 
   # Runs claude-pr-review.yml itself, from this commit, with the review step skipped. The checks
   # above all read the workflow as text; this one hands it to Actions and asks whether it starts.

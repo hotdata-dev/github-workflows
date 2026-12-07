@@ -12,11 +12,17 @@ Automated code review on every pull request using [claude-code-action](https://g
 - **P2/P3 issues** — approves with non-blocking suggestions
 - **No issues** — silent approve
 
-The review prompt lives in [`docs/claude-pr-review-prompt.md`](docs/claude-pr-review-prompt.md).
-Changes to its comment-style rules go through
-[`docs/comment-style-harness.md`](docs/comment-style-harness.md) first — the prompt deploys
-org-wide from `main` with no staging, and that procedure is the staging. It does not cover
-the severity or summary-comment rules; that document says why.
+The review prompt is private. It lives in
+[`hotdata-dev/automated-code-review`](https://github.com/hotdata-dev/automated-code-review), whose
+README explains how the two repos fit together, along with the comment-style harness that gates
+changes to it. This repo has to stay public: a ruleset can only require a workflow on repos at least
+as private as the workflow's own repo, and the org has public repos.
+
+The workflow checks the prompt out with the App token, moves it to `$RUNNER_TEMP`, and hands Claude
+the path through `--append-system-prompt-file`. Its text must never become a step input, output or
+env var. Actions prints all three in the run log, and a public repo's logs are public, which is how
+the prompt leaked before it moved. `tests/workflow-lint-test.sh` enforces this, and fails if the
+prompt is committed here.
 
 ### Frontloaded review context
 
@@ -159,3 +165,5 @@ Requires:
 - `ANTHROPIC_API_KEY` org secret
 - [Claude Code GitHub App](https://github.com/apps/claude) installed on the org
 - Org ruleset pointing to this repo's workflow
+- `HOTDATA_AUTOMATION_PRIVATE_KEY` org secret, for the hotdata-automation App, which must be
+  installed on `hotdata-dev/automated-code-review` so the workflow can read the prompt

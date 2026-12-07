@@ -97,6 +97,9 @@ jobs:
           client-id: Iv23liKBX2RYMoZIYuKa
           private-key: ${{ secrets.HOTDATA_AUTOMATION_PRIVATE_KEY }}
           owner: hotdata-dev
+          # Only the two read-only checkouts below use this token.
+          repositories: github-workflows,automated-code-review
+          permission-contents: read
 
       - uses: actions/checkout@v6.0.2
         if: github.event.pull_request.user.login != 'dependabot[bot]'
@@ -105,32 +108,56 @@ jobs:
           ref: main
           token: ${{ steps.app-token.outputs.token }}
           path: .github-workflows
-          # The two files this workflow reads out of the central repo, both from `main` -- the
-          # deployed unit is whatever main holds, the same way every consumer repo gets it.
-          # Non-cone mode, so these are gitignore-style patterns matching the two paths exactly.
-          # A path missing here does not fail the checkout; it fails later as a file-not-found in
-          # the step that reads it, and for the context step that means continue-on-error swallows
-          # it into an empty <pr_context>.
+          # No git command runs in this clone afterwards, and a persisted token would sit in
+          # $RUNNER_TEMP, readable by the reviewer, able to read every repo the App is on.
+          persist-credentials: false
+          # The file this workflow reads out of the central repo, from `main` -- the deployed
+          # unit is whatever main holds, the same way every consumer repo gets it. Non-cone mode,
+          # so this is a gitignore-style pattern matching the path exactly. A path missing here
+          # does not fail the checkout; it fails later as a file-not-found in the step that reads
+          # it, and for the context step that means continue-on-error swallows it into an empty
+          # <pr_context>.
           sparse-checkout: |
-            docs/claude-pr-review-prompt.md
             scripts/gather-review-context.sh
           sparse-checkout-cone-mode: false
 
-      - name: Load review prompt
+      # The review prompt is private and lives in hotdata-dev/automated-code-review; its README
+      # explains the split. The App token reads it because the App is installed on every repo in
+      # the org, including that one.
+      - uses: actions/checkout@v6.0.2
         if: github.event.pull_request.user.login != 'dependabot[bot]'
-        id: prompt
+        with:
+          repository: hotdata-dev/automated-code-review
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+          path: .automated-code-review
+          persist-credentials: false
+          sparse-checkout: |
+            claude-pr-review-prompt.md
+          sparse-checkout-cone-mode: false
+
+      # Out of the workspace and into runner.temp, where the review step reads it by path. Never
+      # into an output, an env var or an input: Actions prints all three in the log, and a public
+      # consumer repo's logs are public -- that is how the prompt leaked before it moved.
+      # tests/workflow-lint-test.sh holds this. Out of the workspace because the reviewer's
+      # rg/Glob/Read search it, and because claude-code-action rewrites workspace files named by
+      # --append-system-prompt-file from the base branch on untrusted pull requests. The checkout
+      # goes too; it holds no token, because the checkout above does not persist one.
+      #
+      # `mv` on a missing file fails the job, which is the check this file needs: a review run
+      # without its instructions would still post a review.
+      - name: Stage review prompt
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         run: |
-          PROMPT=$(cat .github-workflows/docs/claude-pr-review-prompt.md)
-          echo "content<<EOF" >> $GITHUB_OUTPUT
-          echo "$PROMPT" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          mv .automated-code-review/claude-pr-review-prompt.md "$RUNNER_TEMP/claude-pr-review-prompt.md"
+          rm -rf .automated-code-review
 
       # Both preconditions for the context step, checked here because this step has no
       # continue-on-error and that step does. A missing script is otherwise the quietest failure
       # this workflow has: exit 127 swallowed into a green run, an empty context, and -- before
       # the review step was gated on the context outcome -- a review that read an absent history
-      # as a clean first cycle. The prompt document has always had this protection, because
-      # `cat` on a missing file fails the job; the script needs it spelled out.
+      # as a clean first cycle. The prompt has this protection from `mv` in the step above; the
+      # script needs it spelled out.
       #
       # It guards a future break of the sparse-checkout, not a present one: a renamed path, a
       # pattern that stops matching in non-cone mode, a file moved without updating the checkout.
@@ -139,8 +166,8 @@ jobs:
       # and the path come from the pull request; the tree they are matched against is `main`. So a
       # PR that renames the script consistently still fails its own smoke job, because main has
       # only the old path to hand the checkout. Landing a rename is two merges: add the file at the
-      # new path, then switch the pattern and the `run:` over. The prompt document has always
-      # carried the same constraint through `cat`.
+      # new path, then switch the pattern and the `run:` over. The prompt carries the same
+      # constraint across repos, which the automated-code-review README spells out.
       - name: Verify the context step's preconditions
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         run: |
@@ -251,9 +278,8 @@ jobs:
 
             ${{ steps.context.outputs.pr_context }}
             </pr_context>
-
-            ${{ steps.prompt.outputs.content }}
           claude_args: |
+            --append-system-prompt-file ${{ runner.temp }}/claude-pr-review-prompt.md
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*),Bash(rg:*),Read,Grep,Glob"
 
       # Grep/Glob above were added because 64% of runs (256/400 sampled) hit at least
