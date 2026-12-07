@@ -311,18 +311,43 @@ fi
 # The file sits under runner.temp rather than in the workspace: the action rewrites
 # workspace files named by --append-system-prompt-file from the base branch on untrusted pull
 # requests, and the reviewer's rg/Glob/Read search the workspace.
-review_step=$(awk '/^      - uses: anthropics\/claude-code-action/ { found = 1; print; next }
-                   found && /^      - / { exit }
-                   found { print }' "$WORKFLOW_FILE")
+#
+# Checked per step rather than by matching the shape that leaked, because the next leak will not
+# be spelled the same way: the old step wrote `echo "content<<EOF" >> $GITHUB_OUTPUT` on lines
+# that never named the file. So: no step that touches the prompt may write an output, an env var
+# or a summary, and the review step may read outputs only from the context step, whatever id a
+# prompt-loading step is given.
+
+# steps_matching <file> <awk regex> -- each step whose non-comment lines match, then a separator.
+# A step runs from its `      - ` line to the next one or to the next job-level key.
+steps_matching() {
+  awk -v pat="$2" '
+    function flush() { if (buf != "" && buf ~ pat) printf "%s----STEP----\n", buf; buf = "" }
+    /^      - / { flush(); buf = $0 "\n"; next }
+    /^ {0,4}[A-Za-z]/ { flush(); next }
+    /^[ \t]*#/ { next }
+    buf != "" { buf = buf $0 "\n" }
+    END { flush() }' "$1"
+}
+review_step=$(steps_matching "$WORKFLOW_FILE" 'uses: anthropics/claude-code-action')
+prompt_steps=$(steps_matching "$WORKFLOW_FILE" 'claude-pr-review-prompt')
+foreign_outputs=$(printf '%s\n' "$review_step" | grep -oE 'steps\.[A-Za-z0-9_-]+\.outputs' \
+  | grep -vx 'steps\.context\.outputs' || true)
 prompt_flag=$(printf '%s\n' "$review_step" \
   | grep -oE -- '--append-system-prompt-file .*' || true)
-if [ -z "$review_step" ]; then
-  echo "FAIL could not find the review step in $WORKFLOW_FILE; the prompt leak check proves nothing"
+if [ -z "$review_step" ] || [ -z "$prompt_steps" ]; then
+  echo "FAIL could not find the review step or the steps that load the prompt in $WORKFLOW_FILE;"
+  echo "     the prompt leak check proves nothing"
   failures=$((failures + 1))
-elif grep -qE 'claude-pr-review-prompt\.md.*(GITHUB_OUTPUT|GITHUB_ENV)|steps\.prompt\.outputs' "$WORKFLOW_FILE" \
-  || grep -qE '^ *(PROMPT|content)<<' "$WORKFLOW_FILE"; then
-  echo "FAIL the review prompt's text is lifted into a step output or env var, which Actions"
-  echo "     prints in the review step's log -- public on every public consumer repo"
+elif printf '%s\n' "$prompt_steps" | grep -qE 'GITHUB_OUTPUT|GITHUB_ENV|GITHUB_STEP_SUMMARY'; then
+  echo "FAIL a step that touches the review prompt writes a step output, env var or summary,"
+  echo "     which Actions prints in the log -- public on every public consumer repo:"
+  printf '%s\n' "$prompt_steps" | grep -E 'GITHUB_OUTPUT|GITHUB_ENV|GITHUB_STEP_SUMMARY' \
+    | sed 's/^/       /'
+  failures=$((failures + 1))
+elif [ -n "$foreign_outputs" ]; then
+  echo "FAIL the review step reads outputs other than the context step's, and its inputs are"
+  echo "     printed in the log: $(printf '%s' "$foreign_outputs" | tr '\n' ' ')"
   failures=$((failures + 1))
 elif [ -z "$prompt_flag" ]; then
   echo "FAIL the review step does not load the prompt with --append-system-prompt-file, so the"
@@ -335,6 +360,29 @@ elif ! printf '%s\n' "$prompt_flag" | grep -qF "${OPEN} runner.temp ${CLOSE}/"; 
   failures=$((failures + 1))
 else
   echo "ok   the review prompt reaches the CLI as a file, never as a logged input"
+fi
+
+# A checkout persists its token for later git commands: v6 writes it to a credentials file under
+# $RUNNER_TEMP and points the clone's .git/config at it, and the post-job step finds it through
+# that config to delete it. The App-token checkouts need no later git command, and the reviewer
+# runs after them with Read access to $RUNNER_TEMP, holding a token that reads every repo the App
+# is installed on -- the private prompt repo included. Deleting the prompt checkout made it worse:
+# the config went, so the post-job cleanup could no longer find the file.
+app_checkouts=$(for wf in "$WORKFLOW_FILE" "$TESTS_FILE"; do
+  steps_matching "$wf" 'steps\.app-token\.outputs\.token'
+done | awk '/^      - uses: actions\/checkout/ { keep = 1 } keep { print } /^----STEP----$/ { keep = 0 }')
+app_checkout_count=$(printf '%s\n' "$app_checkouts" | grep -c '^      - uses: actions/checkout' || true)
+unpersisted_count=$(printf '%s\n' "$app_checkouts" | grep -c '^ *persist-credentials: false$' || true)
+if [ "$app_checkout_count" -eq 0 ]; then
+  echo "FAIL found no checkout using the App token; the credential check proves nothing"
+  failures=$((failures + 1))
+elif [ "$unpersisted_count" -ne "$app_checkout_count" ]; then
+  echo "FAIL $((app_checkout_count - unpersisted_count)) of $app_checkout_count App-token checkouts" \
+    "persist the token on the runner,"
+  echo "     where the reviewer can read it; set persist-credentials: false"
+  failures=$((failures + 1))
+else
+  echo "ok   no App-token checkout leaves its token on the runner ($app_checkout_count checked)"
 fi
 
 # The other half of keeping it private: the prompt lives in hotdata-dev/automated-code-review,

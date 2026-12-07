@@ -84,6 +84,7 @@ jobs:
           ref: main
           token: ${{ steps.app-token.outputs.token }}
           path: .automated-code-review
+          persist-credentials: false
           sparse-checkout: |
             claude-pr-review-prompt.md
           sparse-checkout-cone-mode: false

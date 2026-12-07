@@ -105,6 +105,9 @@ jobs:
           ref: main
           token: ${{ steps.app-token.outputs.token }}
           path: .github-workflows
+          # No git command runs in this clone afterwards, and a persisted token would sit in
+          # $RUNNER_TEMP, readable by the reviewer, able to read every repo the App is on.
+          persist-credentials: false
           # The file this workflow reads out of the central repo, from `main` -- the deployed
           # unit is whatever main holds, the same way every consumer repo gets it. Non-cone mode,
           # so this is a gitignore-style pattern matching the path exactly. A path missing here
@@ -125,6 +128,7 @@ jobs:
           ref: main
           token: ${{ steps.app-token.outputs.token }}
           path: .automated-code-review
+          persist-credentials: false
           sparse-checkout: |
             claude-pr-review-prompt.md
           sparse-checkout-cone-mode: false
@@ -135,7 +139,7 @@ jobs:
       # tests/workflow-lint-test.sh holds this. Out of the workspace because the reviewer's
       # rg/Glob/Read search it, and because claude-code-action rewrites workspace files named by
       # --append-system-prompt-file from the base branch on untrusted pull requests. The checkout
-      # goes too, taking the App token it persisted into .git/config with it.
+      # goes too; it holds no token, because the checkout above does not persist one.
       #
       # `mv` on a missing file fails the job, which is the check this file needs: a review run
       # without its instructions would still post a review.
