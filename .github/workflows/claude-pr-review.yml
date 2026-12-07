@@ -97,6 +97,9 @@ jobs:
           client-id: Iv23liKBX2RYMoZIYuKa
           private-key: ${{ secrets.HOTDATA_AUTOMATION_PRIVATE_KEY }}
           owner: hotdata-dev
+          # Only the two read-only checkouts below use this token.
+          repositories: github-workflows,automated-code-review
+          permission-contents: read
 
       - uses: actions/checkout@v6.0.2
         if: github.event.pull_request.user.login != 'dependabot[bot]'

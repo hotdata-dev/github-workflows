@@ -385,6 +385,26 @@ else
   echo "ok   no App-token checkout leaves its token on the runner ($app_checkout_count checked)"
 fi
 
+# Unscoped, the App token carries every permission the installation has -- contents write on
+# every repo in the org -- for two read-only sparse checkouts. Each token step has to name the
+# repositories it reads and ask for contents: read and nothing else.
+token_steps=$(for wf in "$WORKFLOW_FILE" "$TESTS_FILE"; do
+  steps_matching "$wf" 'uses: actions/create-github-app-token'
+done)
+token_step_count=$(printf '%s\n' "$token_steps" | grep -c 'uses: actions/create-github-app-token' || true)
+if [ "$token_step_count" -eq 0 ]; then
+  echo "FAIL found no App token step; the token scope check proves nothing"
+  failures=$((failures + 1))
+elif [ "$(printf '%s\n' "$token_steps" | grep -c '^ *permission-contents: read$' || true)" -ne "$token_step_count" ] \
+  || [ "$(printf '%s\n' "$token_steps" | grep -c '^ *repositories:' || true)" -ne "$token_step_count" ] \
+  || printf '%s\n' "$token_steps" | grep -E '^ *permission-' | grep -qvE '^ *permission-contents: read$'; then
+  echo "FAIL an App token is not scoped to contents: read on named repositories:"
+  printf '%s\n' "$token_steps" | grep -E '^ *(permission-|repositories:|owner:)' | sed 's/^/       /'
+  failures=$((failures + 1))
+else
+  echo "ok   every App token is scoped to contents: read on named repositories ($token_step_count checked)"
+fi
+
 # The other half of keeping it private: the prompt lives in hotdata-dev/automated-code-review,
 # and a copy committed back here is public the moment it merges. Searched by name rather than
 # at its old path, so a copy dropped anywhere is caught; .automated-code-review is where
