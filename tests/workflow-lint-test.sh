@@ -419,6 +419,73 @@ else
   echo "ok   the review prompt is not committed to this public repository"
 fi
 
+# Every action the review workflow runs is pinned to an exact release. A floating major tag
+# moves under the workflow without a commit here, so a behaviour change in the reviewer reaches
+# every repo in the org with nothing in this repository's history to bisect against. The review
+# action was the one still floating.
+floating=$(grep -E '^ *(- )?uses: [^.]' "$WORKFLOW_FILE" \
+  | grep -vE '@v[0-9]+\.[0-9]+\.[0-9]+$|@[0-9a-f]{40}$' || true)
+if ! grep -qE '^ *(- )?uses: [^.]' "$WORKFLOW_FILE"; then
+  echo "FAIL found no uses: lines in $WORKFLOW_FILE; the pin check proves nothing"
+  failures=$((failures + 1))
+elif [ -n "$floating" ]; then
+  echo "FAIL an action in $WORKFLOW_FILE is not pinned to an exact release:"
+  printf '%s\n' "$floating" | sed 's/^/       /'
+  failures=$((failures + 1))
+else
+  echo "ok   every action in the review workflow is pinned to an exact release"
+fi
+
+# The model is the other half of the same pin. Left to the action's default it changes when the
+# action's default changes, and review cost and behaviour move with it, again with no commit here.
+review_args=$(printf '%s\n' "$review_step" | awk '/^ *claude_args:/ { p = 1; next } p')
+if [ -z "$review_args" ]; then
+  echo "FAIL could not find the review step's claude_args; the model check proves nothing"
+  failures=$((failures + 1))
+elif ! printf '%s\n' "$review_args" | grep -qE '^ *--model [a-z0-9.-]+$'; then
+  echo "FAIL the review step does not set --model, so the reviewer runs the action's default:"
+  printf '%s\n' "$review_args" | sed 's/^/       /'
+  failures=$((failures + 1))
+else
+  echo "ok   the review step names its model"
+fi
+
+# The reviewer gets no git. The diffs it needs are computed for it by the context step, and a git
+# allow rule is wider than it reads: `git diff --output=<path>` writes a file anywhere the runner
+# can, `--no-index` reads any two paths, and the action's own documentation warns that a git rule
+# can still run programs. The prompt tells the reviewer not to use git, and this keeps the
+# allowlist agreeing with it.
+if [ -z "$review_args" ]; then
+  : # already reported above
+elif printf '%s\n' "$review_args" | grep -q 'Bash(git'; then
+  echo "FAIL the reviewer's allowlist grants a git command:"
+  printf '%s\n' "$review_args" | grep 'Bash(git' | sed 's/^/       /'
+  failures=$((failures + 1))
+else
+  echo "ok   the reviewer's allowlist grants no git command"
+fi
+
+# The context script computes the pull request's diff from the merge ref's two parents -- the
+# base tip and the head -- which needs a depth of 2. At depth 1 neither exists locally, the diff
+# block degrades to "could not read" on every pull request, and nothing turns red.
+workspace_checkout=$(steps_matching "$WORKFLOW_FILE" 'uses: actions/checkout' \
+  | awk '/^----STEP----$/ { exit } { print }')
+if [ -z "$workspace_checkout" ]; then
+  echo "FAIL could not find the workspace checkout in $WORKFLOW_FILE; the depth check proves nothing"
+  failures=$((failures + 1))
+elif printf '%s\n' "$workspace_checkout" | grep -q 'repository:'; then
+  echo "FAIL the first checkout in $WORKFLOW_FILE is not the workspace checkout; the depth check"
+  echo "     is reading the wrong step"
+  failures=$((failures + 1))
+elif ! printf '%s\n' "$workspace_checkout" | grep -qE '^ *fetch-depth: 2$'; then
+  echo "FAIL the workspace checkout is not fetch-depth: 2, so the merge commit has no parents"
+  echo "     locally and the context script cannot compute the pull request's diff:"
+  printf '%s\n' "$workspace_checkout" | sed 's/^/       /'
+  failures=$((failures + 1))
+else
+  echo "ok   the workspace checkout fetches the merge commit's parents"
+fi
+
 # Actions evaluates a `run:` block as a template, and the value it evaluates cannot exceed
 # 21,000 characters. Going over does not fail the step -- it fails the whole workflow at load
 # time, which is the same outage shape as the empty expression above: no jobs, the required

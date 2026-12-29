@@ -31,12 +31,12 @@ commits, changed files with per-file line counts, CI check status with log excer
 jobs, the diff since the reviewer's own last review, the full diff, and the PR conversation.
 
 This is not a convenience. The reviewer's allowlist is four `gh pr` commands plus `rg`, `Read`,
-`Grep`, and `Glob`, and the checkout is `fetch-depth: 1` — so the reviewer cannot reach git history,
-cannot run tests, and cannot pipe or redirect even the commands it is allowed. Before this, it spent
-19.5 Bash calls and 5.2 permission denials per run trying anyway; 86% of runs hit at least one
-denial, and one review approved a PR with the words "reviewed statically (test suite not run in this
-environment)" while CI had already run those tests. Runs with no denials averaged 14 turns and 98
-seconds against 37 turns and 270 seconds for runs with five or more.
+`Grep`, and `Glob`, with no git — so the reviewer cannot reach history, cannot run tests, and
+cannot pipe or redirect even the commands it is allowed. Before this, it spent 19.5 Bash calls and
+5.2 permission denials per run trying anyway; 86% of runs hit at least one denial, and one review
+approved a PR with the words "reviewed statically (test suite not run in this environment)" while
+CI had already run those tests. Runs with no denials averaged 14 turns and 98 seconds against 37
+turns and 270 seconds for runs with five or more.
 
 Each block degrades to a sentence saying what is missing rather than to silence, because a reviewer
 handed an empty CI block will state that CI is clean. Two reads get a stronger treatment: a failed
@@ -46,40 +46,80 @@ comments", which are claims rather than gaps, so those failures are disclosed to
 there once skipped the review step and the notify step with it, leaving the PR with no review and no
 explanation.
 
+#### Large blocks go to files, not to the floor
+
 Both step outputs are interpolated into one `prompt:` string, so the binding limit is the kernel's
-`MAX_ARG_STRLEN` (131,072) on the SUM of them, not a per-output cap — past it `exec` fails with
-"Argument list too long" while the action still reports success. The budget is denominated in
-*escaped* bytes, because the action carries the prompt a second time inside `toJson(inputs)` and the
-escaped copy is the larger one: a Grafana dashboard PR measured 123,401 raw bytes and 135,366
-escaped, and failed on two consecutive pushes. Comment threads take at most half of that total, and
-what is left is the context allowance; every other block holds a share of *that* — the since-last-review
-diff a third, and CI log excerpts, the PR conversation, the changed-file list and the commit list an
-eighth each — with the two diff blocks also sharing 3,000 patch lines. Two things about those shares
-are load-bearing. The denominator: a share of the whole budget is twice the share it claims to be once
-the review history is long, which is precisely when blocks compete. And the sum: it is around
-two-thirds, because shares adding to exactly 1 leave nothing for the PR body, the CI list or the
-headings, and a worst case that clears the limit by rounding error is not a backstop. A line cap is
-also not a byte cap — at the 1.20x a quote-dense patch costs, 2,000 lines of dashboard JSON is about
-120 KB escaped — so the since-diff needs both, and every block is charged escaped.
+`MAX_ARG_STRLEN` (131,072) on the SUM of them — past it `exec` fails with "Argument list too long"
+while the action still reports success. It is counted in *escaped* bytes, because the action carries
+the prompt a second time inside `toJson(inputs)` and the escaped copy is the larger one: a Grafana
+dashboard PR measured 123,401 raw bytes and 135,366 escaped, and failed on two consecutive pushes.
 
-The full diff is all-or-nothing. It renders whole or it is replaced by a notice naming its size and
-telling the reviewer to run `gh pr diff`. A prefix reads as the whole patch: what survives a cut is
-whichever files sort first rather than whichever matter. Across two weeks of production runs, 108 had
-their context cut and only 23% re-fetched anything — the ones that did found 1.91 issues per run
-against 0.92 for the ones that did not, and 40% of the cut runs on PRs over 1,000 lines posted no
-finding at all. Omitting is affordable for this block alone, because it is the only diff the reviewer
-can replace itself: `gh pr diff` is allowlisted and was refused 0 times in 54 attempts. The
-since-last-review diff keeps its prefix for the same reason inverted — `gh api .../compare` is not
-allowlisted, so trading its prefix for a notice would trade partial information for none.
+The script used to meet that limit by cutting: a share of the bytes for each block, a line cap on
+each diff, a tail cut on the whole, and a notice wherever something had been removed. The notices
+asked the reviewer to fetch the rest, and the one that mattered most could not be acted on. A full
+diff that did not fit was replaced by an instruction to run `gh pr diff`; the reviewer often never
+ran the command, GitHub refuses it outright past 20,000 diff lines, and where it works the Bash
+tool caps the output
+([hotdata-dev/automated-code-review#1](https://github.com/hotdata-dev/automated-code-review/issues/1)).
 
-With every fetched block bounded, the tail cut on the assembled context is a backstop rather than the
-ordinary path. The PR body is what still reaches it: it arrives through `env:` rather than an API
-read, and a generated release-note body is the remaining way for a context to exceed the budget.
+Nothing is cut now. A block that does not fit is written whole to a file under
+`$RUNNER_TEMP/review-context`, and the prompt carries one line naming it, which the reviewer
+`Read`s. Each block has a ceiling on what it may take of the prompt, and one running count of what
+is left decides the rest: the ceilings sum to more than the prompt holds, because the ordinary pull
+request fills one or two of them, and the count is what stops blocks that each fit from overflowing
+together. Blocks are charged in priority order — description, commits, CI, the diff since the last
+review, the full diff, the changed-file list, prior review comments, the conversation — so when
+room runs out it is the review history that moves to one file, not the diff that moves to many.
+Every move raises a `::notice::` annotation carrying sizes only, so the rate is measurable.
 
-Everything reaching the prompt is attacker-controlled — title, body, diff, CI logs, comments — so the
-block delimiters are neutralised by shape rather than by exact string: `</pr_context >`,
-`</PR_CONTEXT>` and `< / pr_context foo="1">` all read as the same delimiter to a model, and any of
-them would otherwise end the data block early and land the rest where it reads as instructions.
+The directory is outside the workspace for the reasons the prompt file is: nothing a pull request
+commits can collide with it or pass for part of it, it is not in the reviewer's default search
+path, and it is clear of the paths claude-code-action restores from the base branch on untrusted
+pull requests. Every file name in it is chosen by the script — patch files are numbered, never
+named for the path they hold. The contents are still the author's, so the prompt wrapper, each
+pointer line and the review instructions all mark them as data.
+
+#### The diff comes from git
+
+The checkout is the pull request's merge ref, two commits deep, so the base tip and the head are
+both local, and the script asks the API for one thing: the merge base, which it fetches by SHA.
+`git diff <merge base> <head>` is then the diff GitHub shows, with no size limit. The merge ref
+offers `git diff HEAD^1 HEAD` with nothing to fetch, and that is the same change but not in the
+same place: once the base branch has changed a file the pull request also changes, every hunk
+below is shifted, and the reviewer anchors inline comments by line number on the head commit. It
+is the fallback when the merge base cannot be read, and the prompt is told. The script splits the
+patch into one patch file per changed file and renders the changed-file list from the same patch,
+so the list and the patches cannot disagree. Then:
+
+- **Small enough:** the patch is inlined under `## Full diff`.
+- **Too large:** nothing is inlined. The list names every file's patch and the reviewer reads the
+  ones it reviews. Never a prefix — a prefix reads as the whole patch, and across two weeks of
+  production runs 77% of reviewers handed a cut context reviewed what they were given and said
+  nothing about the rest.
+- **Either way,** lockfiles, generated files and any single very large file are held out of the
+  inlined patch and listed with their counts, their patch file and the reason. A lockfile used to
+  cost a small pull request its whole diff.
+
+Generated means `linguist-generated` in `.gitattributes`, and git reads attributes from the **base
+branch** here (`--attr-source=HEAD^1`), never from the checkout. The checkout's `.gitattributes`
+is the author's to write: `-diff` would turn a patch into "Binary files differ" and
+`linguist-generated` would take a file out of the prompt, so read from the working tree one line
+in a pull request could hide whichever files it named.
+
+The diff since the last review is `git diff <reviewed commit> <head>`, restricted to the paths the
+pull request changes. The restriction is what makes it survive a merge from the base branch: the
+range then holds everything the base branch gained, which once filled the block with 218 KB on a
+pull request whose own diff was 8 lines. The compare API is still asked one question — whether the
+reviewed commit fast-forwards to the head — because after a rebase there is no meaningful "since".
+
+The reviewer still gets no git. `git diff --output=<path>` writes files, `--no-index` reads any
+path on the runner, and the patch files already answer the question a `git diff -- <file>` would.
+
+Everything reaching the prompt is attacker-controlled — title, body, diff, CI logs, comments, file
+paths — so the block delimiters are neutralised by shape rather than by exact string:
+`</pr_context >`, `</PR_CONTEXT>` and `< / pr_context foo="1">` all read as the same delimiter to
+a model, and any of them would otherwise end the data block early and land the rest where it reads
+as instructions. The files get the same treatment.
 
 ### A second reviewer in parallel
 
@@ -88,9 +128,9 @@ output is excluded from the two blocks that would otherwise carry it: `/pulls/{n
 becomes `<prior_review_comments>` and `/issues/{n}/comments` becomes the PR conversation, and
 neither read filters by author. Both reviewers fire on `opened`, so the exclusion is what keeps
 the two arms of the comparison independent — whichever reviewer posts first would otherwise set
-what the other reads as settled prior feedback, not to be re-raised. It also protects the budget
-this reviewer already competes for: comment threads may take half of it, and a Pullfrog review
-body is a PR summary plus its findings.
+what the other reads as settled prior feedback, not to be re-raised. It also protects the room
+in the prompt this reviewer already competes for: comment threads are among the largest blocks,
+and a Pullfrog review body is a PR summary plus its findings.
 
 The login lives in one constant, `OTHER_REVIEW_BOT`, and reaches five programs as a jq `--arg`.
 One of them reads nothing out of the prompt at all: the review-cycle drift predicate asks whether
@@ -113,7 +153,7 @@ failing check is a blocking issue to name and cite. Unfiltered, the rollup does 
 the other arm's conclusion; it converts it into a request-changes this reviewer cannot
 substantiate from the diff. Its run-status check is worse per byte: the check links to Pullfrog's
 own Actions job, and `FAILING_JOBS_JQ` would fetch that job's log into a `### Failing job` excerpt
-— the other reviewer's transcript, verbatim, at up to an eighth of the context. That the check
+— the other reviewer's transcript, verbatim. That the check
 gates no merge is true of merge and silent about the prompt.
 
 Where the exclusion empties a block it says so and how much it withheld, because

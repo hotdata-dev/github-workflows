@@ -20,7 +20,6 @@ cd "$(dirname "$0")/.."
 . tests/lib.sh
 
 COMMITS_JQ=$(extract_jq COMMITS_JQ)
-FILES_JQ=$(extract_jq FILES_JQ)
 # Both check programs are shipped composed with the shared owner test, the way the workflow
 # ships CMD_JQ composed into TOOL_USAGE_JQ -- so they are exercised composed, and a change that
 # only holds in one of the two halves has nowhere to hide.
@@ -29,6 +28,7 @@ CHECKS_JQ="$CHECK_OWNER_JQ $(extract_jq CHECKS_JQ)"
 FAILING_JOBS_JQ="$CHECK_OWNER_JQ $(extract_jq FAILING_JOBS_JQ)"
 LAST_REVIEW_JQ=$(extract_jq LAST_REVIEW_JQ)
 COMPARE_STATUS_JQ=$(extract_jq COMPARE_STATUS_JQ)
+MERGE_BASE_JQ=$(extract_jq MERGE_BASE_JQ)
 ISSUE_COMMENTS_JQ=$(extract_jq ISSUE_COMMENTS_JQ)
 THREADS_JQ=$(extract_jq THREADS_JQ)
 # Both comment programs take the second reviewer's login as --arg. Extracted, not written
@@ -76,35 +76,11 @@ expect "$(slurped pull-commits.json "$COMMITS_JQ")" \
 expect "$(printf '[]' | jq --arg skip "$OTHER_REVIEW_BOT" -s -r "$COMMITS_JQ")" "No commits reported." \
   "no commits says so rather than emitting nothing"
 
-# --- Changed files -----------------------------------------------------------------------
+# The changed-file list is not a jq program any more: it is rendered from the same git diff as
+# the patches, and tests/context-step-test.sh asserts it against a real checkout.
 
-# status is the reason this block is not just `gh pr diff --name-only`: a rename shows up in
-# the patch as a mode line the reviewer has to infer, and "renamed" states it.
-expect "$(slurped pull-files.json "$FILES_JQ")" \
-  "4 files, +339 -10
-modified +3/-0 .github/workflows/build.yml
-modified +105/-7 api/app.py
-renamed +219/-3 connectors/files/__init__.py
-added +12/-0 migrations/004_sync_state.sql" \
-  "changed files carry status and per-file counts under a total"
-
-expect "$(printf '[]' | jq --arg skip "$OTHER_REVIEW_BOT" -s -r "$FILES_JQ")" "No changed files reported." \
-  "no changed files says so"
-
-# A field the API omitted must not render as a number. "+null/-null" is a claim about the
-# change, and the reviewer quotes these counts back in its comments; "unknown" and 0 are
-# visibly not measurements. Same reason the CheckRun name is defaulted below.
-expect "$(printf '[{"filename":"api/app.py"},{"status":"modified","additions":4,"deletions":1,"filename":"b.py"}]' | jq --arg skip "$OTHER_REVIEW_BOT" -s -r "$FILES_JQ")" \
-  "2 files, +4 -1
-unknown +0/-0 api/app.py
-modified +4/-1 b.py" \
-  "file entry missing its counts renders as unknown, not null"
-
-expect "$(printf '[{"status":"added","additions":1,"deletions":0}]' | jq --arg skip "$OTHER_REVIEW_BOT" -s -r "$FILES_JQ")" \
-  "1 files, +1 -0
-added +1/-0 (unnamed file)" \
-  "file entry missing its name says so rather than naming null"
-
+# A field the API omitted must not render as a name. A check called null is a claim about CI,
+# and the reviewer quotes these names back in its comments.
 expect "$(printf '{"statusCheckRollup":[{"__typename":"CheckRun","conclusion":"FAILURE"}]}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$CHECKS_JQ")" \
   "FAILURE  / (unnamed check)" \
   "check missing its name does not become a check called null"
@@ -227,14 +203,23 @@ expect "$(printf '[{"user":{"login":"claude[bot]"},"commit_id":"aaa","submitted_
 # --- Comparison status --------------------------------------------------------------------
 
 # Only "ahead" means the reviewed SHA fast-forwards to the head, which is the one case where
-# a three-dot compare really is "everything since my last review". Anything else -- and
-# anything unreadable -- has to be distinguishable from it by the caller.
+# a diff from it to the head really is "what changed since my last review". Anything else --
+# and anything unreadable -- has to be distinguishable from it by the caller.
 expect "$(printf '{"status":"ahead","ahead_by":2}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$COMPARE_STATUS_JQ")" "ahead" \
   "fast-forward comparison reports ahead"
 expect "$(printf '{"status":"diverged"}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$COMPARE_STATUS_JQ")" "diverged" \
   "rebased comparison reports diverged"
 expect "$(printf '{}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$COMPARE_STATUS_JQ")" "unknown" \
   "comparison with no status reports unknown, never ahead"
+
+# --- Merge base ----------------------------------------------------------------------------
+
+# The commit the pull request's diff is measured from. Empty when the comparison does not name
+# one, never the word null: the script tests it for a 40-character SHA before fetching it.
+expect "$(printf '{"merge_base_commit":{"sha":"4b6b397d1f0a3f6f9a1c5e8b2d7c0e9f1a2b3c4d"}}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$MERGE_BASE_JQ")" \
+  "4b6b397d1f0a3f6f9a1c5e8b2d7c0e9f1a2b3c4d" "merge base read from the comparison"
+expect "$(printf '{"status":"ahead"}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$MERGE_BASE_JQ")" "" \
+  "comparison with no merge base yields an empty string, not null"
 
 # --- Prior review threads ----------------------------------------------------------------
 

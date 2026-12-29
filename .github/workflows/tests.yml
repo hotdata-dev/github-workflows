@@ -55,7 +55,7 @@ jobs:
       - name: Context step end to end
         run: tests/context-step-test.sh
 
-  # The context script's truncation notices against the prompt that has to quote them. The
+  # The context script's notices against the prompt that has to quote them. The
   # prompt is private, so this job reads it with the App token the review uses; the
   # automated-code-review repo runs the same test from its side. Fork pull requests get no
   # secrets, so they skip this the way the review itself skips them.
@@ -111,7 +111,7 @@ jobs:
   smoke:
     name: Review workflow starts
     # The same set the called job declares. A caller cannot grant a reusable workflow more than
-    # it holds, and the point of this job is to exercise the real thing: the nine context reads
+    # it holds, and the point of this job is to exercise the real thing: the context reads
     # each need their permission, and a missing one degrades silently into a "could not read"
     # sentence rather than failing. pull-requests: write is unused on this path -- the only two
     # steps that write are skipped with the review step -- but it is what production runs with,
@@ -131,3 +131,49 @@ jobs:
     # in a dry run, so a broken sparse-checkout or an expired key surfaces here rather than in the
     # org.
     secrets: inherit
+
+  # Runs this commit's context script against this pull request. The smoke job above cannot: it
+  # runs this commit's workflow, and the workflow checks the script out of main, so the script a
+  # pull request changes is never the one that pull request executes. Everything else that
+  # exercises the script does it against a generated checkout and a stubbed gh.
+  #
+  # So this is the only place the script meets what it actually runs on before it is deployed:
+  # the merge ref as actions/checkout leaves it two commits deep, the runner image's git and awk,
+  # and the job token's real permissions. It checks git's account of the pull request against
+  # GitHub's own.
+  #
+  # Declared after the smoke job on purpose: tests/workflow-lint-test.sh compares the first
+  # job-level permissions block in this file with the review job's.
+  context-live:
+    name: Context script on this pull request
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # The reads the script makes, and nothing that writes.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      issues: read
+      checks: read
+      statuses: read
+    steps:
+      # Two commits deep, like the review job's checkout: the script diffs the merge commit
+      # against its first parent.
+      - uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 2
+
+      - name: Context script on this pull request
+        run: tests/live-context-test.sh
+        # Through env, never interpolated into the command: the title and body are whatever the
+        # author typed.
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
