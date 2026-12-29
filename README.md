@@ -81,10 +81,15 @@ pointer line and the review instructions all mark them as data.
 
 #### The diff comes from git
 
-The checkout is the pull request's merge ref, two commits deep, so `git diff HEAD^1 HEAD` is the
-pull request's net change with no size limit. The script splits it into one patch file per changed
-file and renders the changed-file list from the same patch, so the list and the patches cannot
-disagree. Then:
+The checkout is the pull request's merge ref, two commits deep, so the base tip and the head are
+both local, and the script asks the API for one thing: the merge base, which it fetches by SHA.
+`git diff <merge base> <head>` is then the diff GitHub shows, with no size limit. The merge ref
+offers `git diff HEAD^1 HEAD` with nothing to fetch, and that is the same change but not in the
+same place: once the base branch has changed a file the pull request also changes, every hunk
+below is shifted, and the reviewer anchors inline comments by line number on the head commit. It
+is the fallback when the merge base cannot be read, and the prompt is told. The script splits the
+patch into one patch file per changed file and renders the changed-file list from the same patch,
+so the list and the patches cannot disagree. Then:
 
 - **Small enough:** the patch is inlined under `## Full diff`.
 - **Too large:** nothing is inlined. The list names every file's patch and the reviewer reads the

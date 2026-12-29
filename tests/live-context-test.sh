@@ -11,10 +11,9 @@
 # main, because the workflow checks the script out of main, so a change to the script is never
 # executed by the pull request that makes it.
 #
-# The comparison is the point. The script computes the pull request's diff as
-# `git diff HEAD^1 HEAD` rather than asking the API for it, on the claim that the two are the
-# same change. Here that claim is checked against the pull request's own totals, which GitHub
-# computes independently.
+# The comparison is the point. The script computes the pull request's diff with git, from the
+# merge base to the head, rather than asking the API for it, on the claim that the two are the
+# same patch. Here that claim is checked against GitHub's own totals and GitHub's own hunks.
 #
 # Needs PR_NUMBER, REPO, HEAD_SHA, BASE_REF and GH_TOKEN, as the review workflow passes them,
 # and a checkout of the pull request's merge ref two commits deep. tests.yml supplies both; it
@@ -57,32 +56,24 @@ CTX="$WORK/ctx.txt"
 awk '/^pr_context<</ { d = substr($0, 13); next } d && $0 == d { exit } d' "$WORK/out.txt" > "$CTX"
 SPILL="$WORK/rt/review-context"
 
-# The blocks that come from git, each by the first line under its heading. A degraded block
-# here means the runner's checkout or its git is not what the script assumes, and every review
-# in the org would be saying the same thing.
+# The blocks that come from git, by the annotation each raises when it degrades. Any of these
+# means the runner's checkout, its git or the job's token is not what the script assumes, and
+# every review in the org would be degraded the same way.
 #
-# The line under the heading, not a search of the context: on a pull request that touches the
-# script, the degraded sentences are in the inlined patch. A patch line always carries a
-# leading space, + or -, so a bare heading is only ever the script's own.
-under() {
-  awk -v h="$1" 'p { print; exit } $0 ~ h { p = 1 }' "$CTX"
-}
-case "$(under '^## Full diff$')" in
-  'Could not read the diff'* | 'The diff came back empty'*)
-    echo "FAIL the full diff block is degraded on a real pull request: $(under '^## Full diff$')"
+# The annotations, not the sentences in the context: the script prints nothing to stdout but
+# its own annotations, whereas the context holds the pull request's text -- and on a pull
+# request that touches the script, the degraded sentences are in the patch.
+for annotation in '::warning::Could not read the diff.' \
+  '::warning::Could not read the merge base' \
+  '::warning::Could not compute the diff since the last review.' \
+  '::warning::The assembled review context did not fit'; do
+  if grep -qF -- "$annotation" "$WORK/step.out"; then
+    echo "FAIL the script raised \"$annotation\" on a real pull request"
     failures=$((failures + 1))
-    ;;
-  *) echo "ok   the full diff block is not degraded" ;;
-esac
-# Present only once the reviewer has reviewed an earlier commit of this pull request. Rebased
-# since then is a legitimate "unavailable" and has its own wording; this is the other one.
-case "$(under '^## Diff since your last review')" in
-  'Unavailable: the diff from'*)
-    echo "FAIL the diff since the last review could not be computed on a real pull request"
-    failures=$((failures + 1))
-    ;;
-  *) echo "ok   the diff since the last review is computed, rebased away, or not yet due" ;;
-esac
+  else
+    echo "ok   the script did not raise \"$annotation\""
+  fi
+done
 
 # The list may be inline or moved to a file; the total is its first line either way.
 LIST="$SPILL/changed-files.txt"
@@ -102,6 +93,29 @@ patches=$(find "$SPILL/diff" -name '*.patch' | wc -l | tr -d ' ')
 expect "$patches" "${theirs%% *}" "there is one patch file per changed file"
 expect "$(cat "$SPILL"/diff/*.patch | grep -c '^diff --git ')" "$patches" \
   "each patch file holds exactly one file's patch"
+
+# The same hunks, at the same line numbers, as the diff GitHub serves for this pull request.
+# The reviewer anchors inline comments by line number on the head commit, so this is the
+# property that matters most about a patch computed here instead of fetched: totals can match
+# while every hunk sits a few lines off, which is what diffing the merge ref against the base
+# tip does once the base branch has changed the same file.
+#
+# GitHub refuses its own diff past 20,000 lines -- the reason the script does not use it -- so
+# on a pull request that large there is nothing to compare against.
+hunks() {
+  grep -E '^(diff --git |@@ )' | sed -E 's/^(@@ [^@]*@@).*/\1/'
+}
+if gh pr diff "$PR_NUMBER" --repo "$REPO" > "$WORK/gh.diff" 2>/dev/null; then
+  if [ "$(cat "$SPILL"/diff/*.patch | hunks)" = "$(hunks < "$WORK/gh.diff")" ]; then
+    echo "ok   every hunk is at the line numbers GitHub's diff gives it"
+  else
+    echo "FAIL the patch files and GitHub's diff disagree about a file or a hunk's line numbers:"
+    diff <(cat "$SPILL"/diff/*.patch | hunks) <(hunks < "$WORK/gh.diff") | head -20 | sed 's/^/     /'
+    failures=$((failures + 1))
+  fi
+else
+  echo "skip GitHub would not serve this pull request's diff; nothing to compare hunks against"
+fi
 
 # The patch reached the reviewer one way or the other: inline, or as named files.
 if grep -q '^diff --git ' "$CTX" || grep -qF 'full diff not inlined' "$CTX" \

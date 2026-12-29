@@ -83,9 +83,9 @@ jobs:
     steps:
       # Two commits deep, not one. On a pull_request event this is the merge ref GitHub builds --
       # the base branch merged with the head -- and the context script computes the pull request's
-      # diff from it as `git diff HEAD^1 HEAD`, which needs the merge commit's parents. It is
-      # also the checkout that keeps its credentials: the script fetches the commit of the last
-      # review by SHA to diff from.
+      # diff with git, which needs the merge commit's parents: the base tip and the head. It is
+      # also the checkout that keeps its credentials: the script fetches the merge base and the
+      # commit of the last review by SHA to diff from.
       - uses: actions/checkout@v6.0.2
         with:
           fetch-depth: 2
@@ -202,7 +202,7 @@ jobs:
       - name: Gather review context
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         id: context
-        # Seven API reads and two git diffs feed the prompt. Every one is guarded individually,
+        # Eight API reads and two git diffs feed the prompt. Every one is guarded individually,
         # so one failing read costs its own block and nothing else -- that is what keeps a bug
         # in one block from costing the PR its review.
         #

@@ -465,8 +465,8 @@ else
   echo "ok   the reviewer's allowlist grants no git command"
 fi
 
-# The context script computes the pull request's diff as `git diff HEAD^1 HEAD` on the merge ref,
-# which needs the merge commit's parents: a depth of 2. At depth 1 there is no HEAD^1, the diff
+# The context script computes the pull request's diff from the merge ref's two parents -- the
+# base tip and the head -- which needs a depth of 2. At depth 1 neither exists locally, the diff
 # block degrades to "could not read" on every pull request, and nothing turns red.
 workspace_checkout=$(steps_matching "$WORKFLOW_FILE" 'uses: actions/checkout' \
   | awk '/^----STEP----$/ { exit } { print }')

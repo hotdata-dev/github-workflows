@@ -28,6 +28,7 @@ CHECKS_JQ="$CHECK_OWNER_JQ $(extract_jq CHECKS_JQ)"
 FAILING_JOBS_JQ="$CHECK_OWNER_JQ $(extract_jq FAILING_JOBS_JQ)"
 LAST_REVIEW_JQ=$(extract_jq LAST_REVIEW_JQ)
 COMPARE_STATUS_JQ=$(extract_jq COMPARE_STATUS_JQ)
+MERGE_BASE_JQ=$(extract_jq MERGE_BASE_JQ)
 ISSUE_COMMENTS_JQ=$(extract_jq ISSUE_COMMENTS_JQ)
 THREADS_JQ=$(extract_jq THREADS_JQ)
 # Both comment programs take the second reviewer's login as --arg. Extracted, not written
@@ -210,6 +211,15 @@ expect "$(printf '{"status":"diverged"}' | jq --arg skip "$OTHER_REVIEW_BOT" -r 
   "rebased comparison reports diverged"
 expect "$(printf '{}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$COMPARE_STATUS_JQ")" "unknown" \
   "comparison with no status reports unknown, never ahead"
+
+# --- Merge base ----------------------------------------------------------------------------
+
+# The commit the pull request's diff is measured from. Empty when the comparison does not name
+# one, never the word null: the script tests it for a 40-character SHA before fetching it.
+expect "$(printf '{"merge_base_commit":{"sha":"4b6b397d1f0a3f6f9a1c5e8b2d7c0e9f1a2b3c4d"}}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$MERGE_BASE_JQ")" \
+  "4b6b397d1f0a3f6f9a1c5e8b2d7c0e9f1a2b3c4d" "merge base read from the comparison"
+expect "$(printf '{"status":"ahead"}' | jq --arg skip "$OTHER_REVIEW_BOT" -r "$MERGE_BASE_JQ")" "" \
+  "comparison with no merge base yields an empty string, not null"
 
 # --- Prior review threads ----------------------------------------------------------------
 

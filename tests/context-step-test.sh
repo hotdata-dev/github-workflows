@@ -198,7 +198,11 @@ case "$args" in
     # COMPARE_STATUS fakes what a rebase does to it -- the old SHA stays reachable, so the
     # call succeeds, but the comparison is no longer a fast-forward. The diff body itself
     # comes from git, restricted to the pull request's own paths.
-    printf '{"status":"%s","ahead_by":2,"behind_by":0}\n' "$COMPARE_STATUS"
+    #
+    # And the merge base, which the script asks this endpoint for before it diffs anything:
+    # the commit the pull request's own diff is measured from.
+    printf '{"status":"%s","ahead_by":2,"behind_by":0,"merge_base_commit":{"sha":"%s"}}\n' \
+      "$COMPARE_STATUS" "$STUB_MERGE_BASE"
     ;;
   *) echo "gh stub: unhandled args: $args" >&2; exit 1 ;;
 esac
@@ -272,7 +276,9 @@ commit_all() {
 #                  empty (the pull request changes nothing), merge-only (nothing after the
 #                  last review but the merge from base), attr (the pull request marks its own
 #                  files `-diff linguist-generated`), odd (paths with a space and a block
-#                  tag, with a non-ASCII letter, and with a newline), binary (a binary file)
+#                  tag, with a non-ASCII letter, and with a newline), binary (a binary file),
+#                  drift (the base branch has since changed a file the pull request also
+#                  changes, above the pull request's change, and was not merged back in)
 make_repo() {
   local shape=" ${R_SHAPE:-} " key o w
   key="d${R_DIFF_LINES:-40}x${R_SPREAD:-1}${R_DIFF_STYLE:-plain}-s${R_SINCE_LINES:-0}${R_SINCE_STYLE:-plain}"
@@ -349,7 +355,7 @@ make_repo() {
     gen_lines "$R_BASE_LINES" plain base >> "$o/docs/base.md"
     commit_all "$o" "base branch moves on"
     tgit -C "$o" checkout -q pr
-    tgit -C "$o" merge -q --no-ff main -m "Merge branch 'main' into pr"
+    tgit -C "$o" merge -q --no-ff main -m "Merge branch 'main' into pr" > /dev/null
   fi
 
   case "$shape" in
@@ -364,9 +370,21 @@ make_repo() {
   esac
   head=$(tgit -C "$o" rev-parse HEAD)
 
+  case "$shape" in
+    *" drift "*)
+      tgit -C "$o" checkout -q main
+      { gen_lines 3 plain drift; cat "$o/api/app.py"; } > "$o/api/app.py.new"
+      mv "$o/api/app.py.new" "$o/api/app.py"
+      commit_all "$o" "base branch edits the top of a file the pull request appends to"
+      tgit -C "$o" checkout -q pr
+      ;;
+  esac
+  local merge_base
+  merge_base=$(tgit -C "$o" merge-base main pr)
+
   # The merge ref, built the way GitHub builds it: always a real merge commit, base first.
   tgit -C "$o" checkout -q --detach main
-  tgit -C "$o" merge -q --no-ff pr -m "Merge $head into main"
+  tgit -C "$o" merge -q --no-ff pr -m "Merge $head into main" > /dev/null
   tgit -C "$o" update-ref refs/pull/172/merge HEAD
 
   mkdir -p "$w"
@@ -377,7 +395,8 @@ make_repo() {
     *) tgit -C "$w" fetch -q --no-tags --depth=2 origin refs/pull/172/merge ;;
   esac
   tgit -C "$w" checkout -q --detach FETCH_HEAD
-  printf 'REPO_HEAD=%s\nREPO_LAST=%s\n' "$head" "$last" > "$REPO_DIR/env"
+  printf 'REPO_HEAD=%s\nREPO_LAST=%s\nREPO_MERGE_BASE=%s\n' "$head" "$last" "$merge_base" \
+    > "$REPO_DIR/env"
 }
 
 # run_step -- run the script in the generated checkout, echo its exit code
@@ -410,6 +429,7 @@ run_step() {
       STUB_THREAD_COMMENTS="${STUB_THREAD_COMMENTS:-0}" \
       STUB_THREAD_TAGS="${STUB_THREAD_TAGS:-0}" \
       STUB_LAST_SHA="${STUB_LAST_SHA-$REPO_LAST}" \
+      STUB_MERGE_BASE="${STUB_MERGE_BASE-$REPO_MERGE_BASE}" \
       FAIL_ENDPOINT="${FAIL_ENDPOINT:-none}" \
       HEAD_SHA="${HEAD_SHA-$REPO_HEAD}" \
       BASE_REF=main \
@@ -795,10 +815,42 @@ expect "$(count_in '^\+incremental change$' "$WORK/since.txt")" "1" \
 expect "$(count_in '^\+base ' "$CTX_FILE" "$SPILL/since-last-review.diff")" "0" \
   "the base branch's changes are not in the since-diff, inline or in a file"
 expect_no_context 'moved to a file' "a merge from base does not push the since-diff out of the prompt"
-# And the full diff is the pull request's net change, whatever the base branch has done. On the
-# merge ref `git diff HEAD^1 HEAD` is base-to-merged, which is exactly what merging would do.
+# And the full diff is the pull request's own change, whatever the base branch has done.
 expect "$(count_in '^\+line ' "$CTX_FILE")" "40" "the full diff is the pull request's net change"
 expect "$(count_in '^\+base ' "$CTX_FILE")" "0" "the full diff holds none of the base branch's changes"
+
+# The other way the base branch moves: it changes a file the pull request also changes, and
+# the author does not merge it in. GitHub still builds a merge ref, and the merged file has
+# the base branch's new lines in it -- so a diff of the merge against the base tip puts the
+# pull request's hunk three lines further down than it is in the pull request. The reviewer
+# anchors inline comments by line number on the pull request's head commit, so a patch in the
+# merge's coordinates sends a comment to the wrong line or has it refused. The patch is
+# therefore the one GitHub shows: from the merge base to the head.
+R_SHAPE=drift run_step > "$WORK/code.txt"
+expect "$(cat "$WORK/code.txt")" "0" "step exits 0 when the base branch changed the same file"
+section '^## Full diff' "$WORK/full.txt"
+expect "$(count_in '^@@ -8,3 \+8,4 @@' "$WORK/full.txt")" "1" \
+  "hunk line numbers are the pull request head's, not the merge's"
+expect "$(count_in '^@@ -11,3 \+11,4 @@' "$WORK/full.txt")" "0" \
+  "no hunk carries the merge's shifted line numbers"
+expect "$(count_in '^\+drift ' "$CTX_FILE")" "0" "the base branch's edit to the shared file is not in the diff"
+expect "$(count_in '^\+line ' "$WORK/full.txt")" "40" "the pull request's change is whole beside it"
+expect_no_context 'line numbers' "a diff from the merge base carries no line-number warning"
+
+# The merge base comes from one API read and one fetch. If either fails the diff is still
+# computed, from the merge ref the checkout already holds -- the same change, in the merge's
+# line numbers -- and the prompt says so, because a silently shifted line number is a comment
+# on the wrong line.
+R_SHAPE=drift STUB_MERGE_BASE='' run_step > "$WORK/code.txt"
+expect "$(cat "$WORK/code.txt")" "0" "step exits 0 when the merge base cannot be read"
+section '^## Full diff' "$WORK/full.txt"
+expect "$(count_in '^\+line ' "$WORK/full.txt")" "40" "the diff is still delivered without a merge base"
+expect "$(count_in '^\+drift ' "$CTX_FILE")" "0" "and is still the pull request's change only"
+expect "$(grep -n 'merge base could not be read' "$CTX_FILE" | head -1 | cut -d: -f1)" "2" \
+  "the prompt is warned, at the top, that the merge base is missing"
+expect_context 'line numbers' "and that the line numbers may be the merge's"
+expect "$(grep -c '^::warning::Could not read the merge base' "$WORK/step.out" || true)" "1" \
+  "a missing merge base is annotated"
 
 # Nothing but the merge since the last review. Rendering an empty patch under the heading would
 # be a claim with nothing under it; saying why it is empty is the true statement.

@@ -461,11 +461,19 @@ done
 
 # --- The pull request's diff ------------------------------------------------------------------
 #
-# Computed with git from the checkout, not fetched with `gh pr diff`. On a `pull_request` event
-# the checkout is the merge ref GitHub builds: a merge commit whose first parent is the base
-# branch and whose second is the pull request's head. So `git diff HEAD^1 HEAD` is what merging
-# would change -- the pull request's net diff, with no line limit, where the API refuses any
-# diff over 20,000 lines. The workflow checks out two commits deep so both parents exist.
+# Computed with git from the checkout, not fetched with `gh pr diff`, which GitHub refuses for
+# any diff over 20,000 lines. On a `pull_request` event the checkout is the merge ref GitHub
+# builds: a merge commit whose first parent is the tip of the base branch and whose second is
+# the pull request's head. The workflow checks out two commits deep so both parents exist.
+#
+# The diff is from the merge base to the head, which is the diff GitHub shows. The merge ref
+# offers a shorter route -- `git diff HEAD^1 HEAD`, the base tip against the merge, with nothing
+# to fetch -- and it is the same change, but not in the same place: where the base branch has
+# since changed a file the pull request also changes, the merged file carries the base branch's
+# lines and every hunk below them is shifted. The reviewer anchors inline comments by line
+# number on the head commit, so a patch in the merge's line numbers puts a comment on the wrong
+# line or has it refused. The merge base is one API read and one fetch by SHA away. If either
+# fails, the merge-ref diff is the fallback, and the prompt is told its line numbers may be off.
 #
 # Attributes come from the base branch, `--attr-source=HEAD^1`, never from the checkout. The
 # checkout's .gitattributes is the author's to write, and two attributes decide what the
@@ -478,6 +486,17 @@ done
 # cannot forge a line of the list; quotePath is off only so a non-ASCII name stays readable.
 pr_git() {
   GIT_TERMINAL_PROMPT=0 git --attr-source='HEAD^1' -c core.quotePath=false "$@" 2>/dev/null
+}
+
+# have_commit <sha> -- true once that commit is in the local repository, fetching it if it is
+# not. The checkout is two commits deep, so anything else has to be asked for by SHA; the
+# workspace checkout keeps its credentials, and GitHub serves any commit it still holds. The
+# shape is checked first because the value comes from an API response and goes to git.
+have_commit() {
+  case "$1" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#1}" -eq 40 ] || return 1
+  pr_git cat-file -e "${1}^{commit}" \
+    || pr_git fetch --quiet --no-tags --depth=1 origin "$1" > /dev/null
 }
 
 # Split the patch into one numbered file per changed file, and write one index line for each:
@@ -574,18 +593,38 @@ PR_PATHS="${SCRATCH}/pr-paths.nul"
 # 1 once the diff, its per-file patches and the index all exist. Every later block that needs
 # the diff reads this, so a failure anywhere in here costs the diff blocks and nothing else.
 DIFF_OK=0
+MERGE_BASE_JQ='.merge_base_commit.sha // ""'
 compute_pr_diff() {
   # Only on the merge ref of the pull request this run is for. tests.yml also calls the
   # workflow on push to main, where HEAD is whatever main points at and HEAD_SHA is empty --
   # and main's own history is merge commits, so "is it a merge" is not the test. The second
   # parent has to be the head the event names.
+  local base_tip merge_base from to
   [ -n "$HEAD_SHA" ] || return 1
   [ "$(pr_git rev-parse --verify --quiet 'HEAD^2')" = "$HEAD_SHA" ] || return 1
-  pr_git diff --no-color --no-ext-diff --no-textconv -M 'HEAD^1' HEAD \
+  base_tip=$(pr_git rev-parse --verify --quiet 'HEAD^1') || return 1
+  merge_base=$(gh api "repos/${REPO}/compare/${base_tip}...${HEAD_SHA}" 2>/dev/null \
+    | jq -r "$MERGE_BASE_JQ" 2>/dev/null) || merge_base=''
+  if have_commit "$merge_base"; then
+    from=$merge_base
+    to=$HEAD_SHA
+  else
+    from=$base_tip
+    to=HEAD
+    echo "::warning::Could not read the merge base; the diff's line numbers are the merge ref's."
+    {
+      echo "- The merge base could not be read, so the diffs in this prompt were computed"
+      echo "  against the tip of the base branch. The change is the same, but its line numbers"
+      echo "  are those of the merged file: where the base branch has changed a file this pull"
+      echo "  request also changes, they differ from the pull request's own. Check a line"
+      echo "  against the file before you anchor an inline comment to it."
+    } >> "$WARN_FILE"
+  fi
+  pr_git diff --no-color --no-ext-diff --no-textconv -M "$from" "$to" \
     | strip_block_tags > "${SCRATCH}/pr.diff" || return 1
   # The raw paths the pull request touches, NUL-separated, for the since-last-review diff to
   # be restricted to. --no-renames, so a rename contributes both its names.
-  pr_git diff --name-only -z --no-renames 'HEAD^1' HEAD > "$PR_PATHS" || return 1
+  pr_git diff --name-only -z --no-renames "$from" "$to" > "$PR_PATHS" || return 1
   LC_ALL=C awk -v dir="$DIFF_DIR" -v idx="${SCRATCH}/index.raw" "$SPLIT_AWK" "${SCRATCH}/pr.diff" \
     || return 1
   if [ ! -s "${SCRATCH}/pr.diff" ]; then
@@ -619,8 +658,7 @@ LAST_REVIEW_JQ='[.[][] | select(.user.login == "claude[bot]") | select(.submitte
 LAST_SHA=$(printf '%s' "$REVIEWS" | jq -s -r "$LAST_REVIEW_JQ" 2>/dev/null) || LAST_SHA=''
 
 # The diff from the reviewed commit to the head, for the paths the pull request changes and no
-# others. The checkout is two commits deep, so the reviewed commit is fetched by SHA first; the
-# workspace checkout keeps its credentials, and GitHub serves any commit it still holds.
+# others. The reviewed commit is fetched by SHA first, like the merge base above.
 #
 # The restriction is the point. An author who merges the base branch into the pull request
 # between two rounds has not changed the pull request, but the range from the old head to the
@@ -630,10 +668,7 @@ LAST_SHA=$(printf '%s' "$REVIEWS" | jq -s -r "$LAST_REVIEW_JQ" 2>/dev/null) || L
 # to re-read anyway. What it cannot show is a file the pull request changed at the last review
 # and has since reverted entirely: that file is no longer one the pull request changes.
 since_diff() {
-  case "$LAST_SHA" in *[!0-9a-f]*) return 1 ;; esac
-  [ "${#LAST_SHA}" -eq 40 ] || return 1
-  pr_git cat-file -e "${LAST_SHA}^{commit}" \
-    || pr_git fetch --quiet --no-tags --depth=1 origin "$LAST_SHA" >/dev/null || return 1
+  have_commit "$LAST_SHA" || return 1
   # xargs, because `git diff` takes pathspecs as arguments only and a pull request can change
   # more paths than one command line holds. A second batch is a second diff of other paths,
   # and the two concatenate into the same patch. The paths are NUL-separated and taken
@@ -673,7 +708,8 @@ if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "null" ] && [ "$LAST_SHA" != "$HEAD_SH
     {
       echo
       echo "## Diff since your last review (${LAST_SHA} to ${HEAD_SHA})"
-      echo "(${NOTICE_SINCE_PATHS}; a merge from the base branch adds nothing here)"
+      echo "(${NOTICE_SINCE_PATHS}. A merge from the base branch shows here only"
+      echo "where it touched one of those files.)"
     } >> "$SINCE_PART"
     if [ -s "$SINCE_DIFF" ]; then
       place "$SINCE_DIFF" "$SINCE_INLINE_MAX" since-last-review.diff "diff since your last review"
@@ -749,8 +785,9 @@ else
       echo
       echo "Before you review, approve or draw any conclusion about this pull request:"
       echo "  - \"## Changed files\" names every changed file with its +/- counts and its patch."
-      echo "  - Read the patch of every file you review. Read is one call per file; rg searches"
-      echo "    all of them at once."
+      echo "  - Read the patch of every file you review. A long patch takes more than one Read:"
+      echo "    continue with offset and limit until you have all of it. rg searches every"
+      echo "    patch at once."
       echo "  - Files marked as a lockfile or generated need a look only if the change to them"
       echo "    is itself the subject."
       echo "  - Say in your review that the diff was delivered as files and which you read."
