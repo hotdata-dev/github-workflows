@@ -252,7 +252,11 @@ jobs:
       # empty prior-comments block read as cycle 1 with nothing raised before. That is a false
       # statement to the model, of exactly the kind the script's own guards exist to prevent, and
       # it would reach every consumer repo at once. No context, no review.
-      - uses: anthropics/claude-code-action@v1
+      #
+      # Pinned to an exact release like every other action here, and the model is named in
+      # claude_args, so neither the reviewer's code nor its model changes without a commit in this
+      # repository. tests/workflow-lint-test.sh holds both.
+      - uses: anthropics/claude-code-action@v1.0.298
         if: >-
           github.event.pull_request.user.login != 'dependabot[bot]' && !inputs.dry_run
           && steps.context.outcome == 'success'
@@ -280,6 +284,7 @@ jobs:
             </pr_context>
           claude_args: |
             --append-system-prompt-file ${{ runner.temp }}/claude-pr-review-prompt.md
+            --model claude-opus-5-5
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*),Bash(rg:*),Read,Grep,Glob"
 
       # Grep/Glob above were added because 64% of runs (256/400 sampled) hit at least
