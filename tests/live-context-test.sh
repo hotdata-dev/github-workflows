@@ -57,17 +57,32 @@ CTX="$WORK/ctx.txt"
 awk '/^pr_context<</ { d = substr($0, 13); next } d && $0 == d { exit } d' "$WORK/out.txt" > "$CTX"
 SPILL="$WORK/rt/review-context"
 
-# The blocks that come from git. Either sentence here means the runner's checkout or its git is
-# not what the script assumes, and every review in the org would be saying the same thing.
-for sentence in 'Could not read the diff' 'Could not read changed files' \
-  'The diff came back empty' 'could not be computed'; do
-  if grep -qF -- "$sentence" "$CTX"; then
-    echo "FAIL the context says \"$sentence\" on a real pull request"
+# The blocks that come from git, each by the first line under its heading. A degraded block
+# here means the runner's checkout or its git is not what the script assumes, and every review
+# in the org would be saying the same thing.
+#
+# The line under the heading, not a search of the context: on a pull request that touches the
+# script, the degraded sentences are in the inlined patch. A patch line always carries a
+# leading space, + or -, so a bare heading is only ever the script's own.
+under() {
+  awk -v h="$1" 'p { print; exit } $0 ~ h { p = 1 }' "$CTX"
+}
+case "$(under '^## Full diff$')" in
+  'Could not read the diff'* | 'The diff came back empty'*)
+    echo "FAIL the full diff block is degraded on a real pull request: $(under '^## Full diff$')"
     failures=$((failures + 1))
-  else
-    echo "ok   the context does not say \"$sentence\""
-  fi
-done
+    ;;
+  *) echo "ok   the full diff block is not degraded" ;;
+esac
+# Present only once the reviewer has reviewed an earlier commit of this pull request. Rebased
+# since then is a legitimate "unavailable" and has its own wording; this is the other one.
+case "$(under '^## Diff since your last review')" in
+  'Unavailable: the diff from'*)
+    echo "FAIL the diff since the last review could not be computed on a real pull request"
+    failures=$((failures + 1))
+    ;;
+  *) echo "ok   the diff since the last review is computed, rebased away, or not yet due" ;;
+esac
 
 # The list may be inline or moved to a file; the total is its first line either way.
 LIST="$SPILL/changed-files.txt"
