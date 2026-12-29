@@ -465,6 +465,27 @@ else
   echo "ok   the reviewer's allowlist grants no git command"
 fi
 
+# The context script computes the pull request's diff as `git diff HEAD^1 HEAD` on the merge ref,
+# which needs the merge commit's parents: a depth of 2. At depth 1 there is no HEAD^1, the diff
+# block degrades to "could not read" on every pull request, and nothing turns red.
+workspace_checkout=$(steps_matching "$WORKFLOW_FILE" 'uses: actions/checkout' \
+  | awk '/^----STEP----$/ { exit } { print }')
+if [ -z "$workspace_checkout" ]; then
+  echo "FAIL could not find the workspace checkout in $WORKFLOW_FILE; the depth check proves nothing"
+  failures=$((failures + 1))
+elif printf '%s\n' "$workspace_checkout" | grep -q 'repository:'; then
+  echo "FAIL the first checkout in $WORKFLOW_FILE is not the workspace checkout; the depth check"
+  echo "     is reading the wrong step"
+  failures=$((failures + 1))
+elif ! printf '%s\n' "$workspace_checkout" | grep -qE '^ *fetch-depth: 2$'; then
+  echo "FAIL the workspace checkout is not fetch-depth: 2, so the merge commit has no parents"
+  echo "     locally and the context script cannot compute the pull request's diff:"
+  printf '%s\n' "$workspace_checkout" | sed 's/^/       /'
+  failures=$((failures + 1))
+else
+  echo "ok   the workspace checkout fetches the merge commit's parents"
+fi
+
 # Actions evaluates a `run:` block as a template, and the value it evaluates cannot exceed
 # 21,000 characters. Going over does not fail the step -- it fails the whole workflow at load
 # time, which is the same outage shape as the empty expression above: no jobs, the required
