@@ -1104,13 +1104,15 @@ expect_context '^\+line 1$' "the diff body survives a huge threads block"
 expect_bounded "hundreds of inline comments stay inside the argument limit"
 
 # The PR body arrives through `env:` rather than an API read; a generated release-note body is
-# how it gets large.
-BIG_BODY=$(awk 'BEGIN { for (i = 0; i < 3000; i++) print "release note line " i " with plenty of detail" }')
+# how it gets large. GitHub holds a body to 65,536 characters, and this one is just inside
+# that -- which is also what keeps it a value the kernel will pass at all: an environment
+# string is bound by the same MAX_ARG_STRLEN the prompt is.
+BIG_BODY=$(awk 'BEGIN { for (i = 0; i < 1400; i++) print "release note line " i " with plenty of detail" }')
 PR_BODY="$BIG_BODY" run_step > "$WORK/code.txt"
 expect "$(cat "$WORK/code.txt")" "0" "step exits 0 on an enormous PR description"
 expect_context "moved to a file, not shown here: the pull request description is in $SPILL/pr-description\.md" \
   "an oversized description is moved to a file and the prompt names it"
-expect "$(count_in '^release note line ' "$SPILL/pr-description.md")" "3000" \
+expect "$(count_in '^release note line ' "$SPILL/pr-description.md")" "1400" \
   "the moved description is whole"
 expect_context '^## Pull request' "the first block survives an enormous description"
 expect_context '^\+line 1$' "the diff body survives an enormous description"
@@ -1216,7 +1218,10 @@ expect "$(count_in '\[block tag removed\] line ' "$SPILL"/diff/*.patch)" "4000" 
 # do not, because nothing real makes them large -- GitHub holds a title to 256 characters. If
 # the assembled context is over the limit anyway, it moves to a file whole like any block,
 # rather than reaching an exec that fails without a word.
-PR_TITLE=$(awk 'BEGIN { for (i = 0; i < 9000; i++) printf "an impossible title "; print "" }') \
+#
+# 124,000 bytes of title: more than the context may hold beside everything else, and still
+# under the limit itself, so the title can be handed to the script in the first place.
+PR_TITLE=$(awk 'BEGIN { for (i = 0; i < 6200; i++) printf "an impossible title "; print "" }') \
   run_step > "$WORK/code.txt"
 expect "$(cat "$WORK/code.txt")" "0" "step exits 0 when the fixed text alone is over the limit"
 expect_context "moved to a file, not shown here: the review context is in $SPILL/pr-context\.md" \
