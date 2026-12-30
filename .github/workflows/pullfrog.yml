@@ -58,6 +58,8 @@ jobs:
         uses: actions/checkout@v6.0.2
         with:
           fetch-depth: 1
+          # The action drops these credentials and authenticates git with its own tokens.
+          persist-credentials: false
       - name: Run agent
         uses: pullfrog/pullfrog@v0
         with:

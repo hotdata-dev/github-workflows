@@ -422,14 +422,15 @@ fi
 # Every action the review workflow runs is pinned to an exact release. A floating major tag
 # moves under the workflow without a commit here, so a behaviour change in the reviewer reaches
 # every repo in the org with nothing in this repository's history to bisect against. The review
-# action was the one still floating.
+# action was the one still floating. An action from outside GitHub's own `actions/` needs the full
+# commit SHA, because even an exact release tag can be moved.
 floating=$(grep -E '^ *(- )?uses: [^.]' "$WORKFLOW_FILE" \
-  | grep -vE '@v[0-9]+\.[0-9]+\.[0-9]+$|@[0-9a-f]{40}$' || true)
+  | grep -vE 'uses: actions/[^@]+@v[0-9]+\.[0-9]+\.[0-9]+$|@[0-9a-f]{40}( # v[0-9]+\.[0-9]+\.[0-9]+)?$' || true)
 if ! grep -qE '^ *(- )?uses: [^.]' "$WORKFLOW_FILE"; then
   echo "FAIL found no uses: lines in $WORKFLOW_FILE; the pin check proves nothing"
   failures=$((failures + 1))
 elif [ -n "$floating" ]; then
-  echo "FAIL an action in $WORKFLOW_FILE is not pinned to an exact release:"
+  echo "FAIL an action in $WORKFLOW_FILE is not pinned to an exact release, or to a commit SHA if third-party:"
   printf '%s\n' "$floating" | sed 's/^/       /'
   failures=$((failures + 1))
 else
