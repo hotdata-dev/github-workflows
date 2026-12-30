@@ -263,7 +263,7 @@ jobs:
       # statement to the model, of exactly the kind the script's own guards exist to prevent, and
       # it would reach every consumer repo at once. No context, no review.
       #
-      # Pinned to an exact release like every other action here, and the model is named in
+      # Pinned to the commit of an exact release, and the model is named in
       # claude_args, so neither the reviewer's code nor its model changes without a commit in this
       # repository. tests/workflow-lint-test.sh holds both.
       - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
