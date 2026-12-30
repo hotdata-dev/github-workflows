@@ -424,7 +424,7 @@ fi
 # every repo in the org with nothing in this repository's history to bisect against. The review
 # action was the one still floating.
 floating=$(grep -E '^ *(- )?uses: [^.]' "$WORKFLOW_FILE" \
-  | grep -vE '@v[0-9]+\.[0-9]+\.[0-9]+$|@[0-9a-f]{40}$' || true)
+  | grep -vE '@v[0-9]+\.[0-9]+\.[0-9]+$|@[0-9a-f]{40}( # v[0-9]+\.[0-9]+\.[0-9]+)?$' || true)
 if ! grep -qE '^ *(- )?uses: [^.]' "$WORKFLOW_FILE"; then
   echo "FAIL found no uses: lines in $WORKFLOW_FILE; the pin check proves nothing"
   failures=$((failures + 1))
